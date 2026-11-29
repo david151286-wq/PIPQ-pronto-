@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Eleva — Ministério de Louvor</title>
+  <meta name="description" content="Repertório, escalas, avisos e mensagens do ministério de louvor. Funciona offline.">
+  <meta name="theme-color" content="#0e1116">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Eleva">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="appbar" id="appbar"></header>
+    <main class="view" id="view"></main>
+    <nav class="tabbar" id="tabbar" aria-label="Navegação principal"></nav>
+  </div>
+  <div class="sheet-wrap" id="sheet" hidden></div>
+  <div class="toast" id="toast" hidden></div>
+  <script src="data.js"></script>
+  <script src="firebase-config.js"></script>
+  <script src="app.js"></script>
+  <script src="admin.js"></script>
+  <script type="module" src="sync.js"></script>
+</body>
+</html>

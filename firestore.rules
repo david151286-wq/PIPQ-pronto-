@@ -1,0 +1,182 @@
+rules_version = '2';
+
+// Cole este conteúdo na aba "Regras" do Firestore (console do Firebase) e publique.
+//
+// Três níveis de poder:
+//   - Administrador da igreja (admins/<email>): cria ministérios e mexe em tudo.
+//     O primeiro é quem cria a conta da igreja no app (config/setup).
+//   - Administrador do ministério (allowed/<email>.admin): libera pessoas e edita o ministério.
+//   - Demais pessoas: permissões finas por ministério (escalas, avisos, repertório, membros).
+//     Todo mundo liberado vê tudo, adiciona músicas, confirma a PRÓPRIA presença e conversa.
+//
+// A planilha (Apps Script) grava com a conta do dono do projeto, que não passa por estas regras.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function myEmail() {
+      return signedIn() ? request.auth.token.email.lower() : '';
+    }
+
+    function churchSetup() {
+      return /databases/$(database)/documents/config/setup;
+    }
+
+    function isChurchAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/admins/$(myEmail()));
+    }
+
+    function allowedDoc(ministryId) {
+      return /databases/$(database)/documents/ministries/$(ministryId)/allowed/$(myEmail());
+    }
+
+    function isMember(ministryId) {
+      return signedIn() && exists(allowedDoc(ministryId));
+    }
+
+    function isAllowed(ministryId) {
+      return isMember(ministryId) || isChurchAdmin();
+    }
+
+    function isAdmin(ministryId) {
+      return isChurchAdmin()
+        || (isMember(ministryId) && get(allowedDoc(ministryId)).data.admin == true);
+    }
+
+    function canDo(ministryId, perm) {
+      return isAdmin(ministryId)
+        || (isMember(ministryId) && get(allowedDoc(ministryId)).data.get('perms', {}).get(perm, false) == true);
+    }
+
+    // ---------------- igreja ----------------
+
+    // Trava: a conta da igreja só é criada uma vez, junto com o primeiro administrador.
+    match /config/{docId} {
+      allow read: if signedIn();
+      allow create: if docId == 'setup'
+        && signedIn()
+        && !exists(churchSetup())
+        && request.resource.data.ownerUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/admins/$(myEmail())).data.email == myEmail();
+      allow update, delete: if false;
+    }
+
+    match /admins/{email} {
+      allow read: if signedIn() && (email == myEmail() || isChurchAdmin());
+      allow create: if isChurchAdmin()
+        || (signedIn()
+            && email == myEmail()
+            && !exists(churchSetup())
+            && getAfter(churchSetup()).data.ownerUid == request.auth.uid);
+      allow update: if isChurchAdmin();
+      allow delete: if isChurchAdmin() && email != myEmail();
+    }
+
+    // Em quais ministérios cada e-mail entra (o app descobre o ministério por aqui).
+    match /memberships/{email}/ministries/{ministryId} {
+      allow read: if signedIn() && (email == myEmail() || isChurchAdmin());
+      allow write: if isAdmin(ministryId);
+    }
+
+    // ---------------- ministério ----------------
+
+    match /ministries/{ministryId} {
+      allow get: if isAllowed(ministryId);
+      allow list: if isChurchAdmin();
+      allow create: if isChurchAdmin();
+      allow update: if isAdmin(ministryId);
+      allow delete: if isChurchAdmin();
+
+      match /allowed/{email} {
+        allow read: if signedIn() && (email == myEmail() || isAdmin(ministryId));
+        // ninguém se remove nem se rebaixa (evita ficar sem administrador)
+        allow create, update: if isAdmin(ministryId)
+          && (email != myEmail() || request.resource.data.admin == true || isChurchAdmin());
+        allow delete: if isAdmin(ministryId) && email != myEmail();
+      }
+
+      // Dados de integração (planilha): só administradores.
+      match /private/{docId} {
+        allow read, write: if isAdmin(ministryId);
+      }
+
+      match /songs/{songId} {
+        allow read: if isAllowed(ministryId);
+        allow create, update: if isAllowed(ministryId);
+        allow delete: if canDo(ministryId, 'repertorio');
+      }
+
+      match /members/{memberId} {
+        allow read: if isAllowed(ministryId);
+        allow write: if canDo(ministryId, 'membros');
+      }
+
+      match /notices/{noticeId} {
+        allow read: if isAllowed(ministryId);
+        allow write: if canDo(ministryId, 'avisos');
+      }
+
+      match /schedules/{scheduleId} {
+        allow read: if isAllowed(ministryId);
+        allow write: if canDo(ministryId, 'escalas');
+      }
+
+      // Presença: cada um mexe só na própria; o id é <uid>__<culto>.
+      match /presence/{presenceId} {
+        allow read: if isAllowed(ministryId);
+        allow create: if isAllowed(ministryId)
+          && request.resource.data.uid == request.auth.uid
+          && presenceId == request.auth.uid + '__' + request.resource.data.serviceId;
+        allow update: if isAllowed(ministryId)
+          && resource.data.uid == request.auth.uid
+          && request.resource.data.uid == request.auth.uid
+          && presenceId == request.auth.uid + '__' + request.resource.data.serviceId;
+        allow delete: if isAllowed(ministryId) && resource.data.uid == request.auth.uid;
+      }
+
+      // Mensagens: escreve como si mesmo; apaga só as próprias (ou administrador). Sem edição.
+      match /services/{serviceId}/messages/{messageId} {
+        allow read: if isAllowed(ministryId);
+        allow create: if isAdmin(ministryId)
+          || (isAllowed(ministryId)
+              && request.resource.data.uid == request.auth.uid
+              && request.resource.data.text is string
+              && request.resource.data.text.size() > 0
+              && request.resource.data.text.size() <= 1000
+              && request.resource.data.author is string
+              && request.resource.data.author.size() <= 80);
+        allow update: if false;
+        allow delete: if isAllowed(ministryId)
+          && (resource.data.uid == request.auth.uid || isAdmin(ministryId));
+      }
+
+      // Aparelhos: cada um registra o próprio; só administradores veem a lista.
+      match /devices/{deviceId} {
+        allow read: if isAdmin(ministryId);
+        allow create: if isAllowed(ministryId)
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.email == myEmail();
+        allow update: if isAllowed(ministryId)
+          && resource.data.uid == request.auth.uid
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.email == myEmail();
+        allow delete: if isAdmin(ministryId)
+          || (isAllowed(ministryId) && resource.data.uid == request.auth.uid);
+      }
+    }
+
+    // Perfil de cada pessoa: só o próprio dono.
+    match /users/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
